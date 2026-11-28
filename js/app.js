@@ -49,6 +49,7 @@ import {
   answerSuggestion as answerSuggestionTx,
   collectHouseholdData,
   wipeHouseholdData,
+  wipePlan,
   watchTrips,
   commitCompound,
   newItemDoc,
@@ -141,6 +142,7 @@ const state = {
   openTripId: null,
   productQuery: '',
   allStores: [],
+  inactiveStores: [],
   trashItems: [],
   trashReady: false,
   migrating: false,
@@ -369,6 +371,14 @@ function generalSectionFor(sectionId, name) {
 
 const nextSectionOrder = () => state.allSections.reduce((m, s) => Math.max(m, s.order ?? 0), -1) + 1;
 const liveItems = () => state.items.filter((i) => !i.deleted && !i.archived);
+
+// Actieve winkels. Een inactieve winkel blijft zichtbaar voor wie er nog items
+// heeft staan (bijv. de privélijst van een ander lid), anders zijn die onvindbaar.
+function recomputeStores() {
+  const used = new Set(liveItems().map((i) => i.storeId));
+  state.stores = state.allStores.filter((x) => !x.deleted && (!x.inactive || used.has(x.id)));
+  state.inactiveStores = state.allStores.filter((x) => !x.deleted && x.inactive);
+}
 
 // ---------- toast ----------
 
@@ -1344,6 +1354,26 @@ function viewWinkels() {
             <p class="muted small">Tik op een winkel om de gangpaden in te delen.</p>
           </section>`
         : ''
+    }
+
+    ${
+      state.inactiveStores.length
+        ? `<details class="card inactive-stores">
+            <summary class="card-title">Inactieve winkels (${state.inactiveStores.length})</summary>
+            <p class="muted small">Verborgen in de winkelbalk. Keten, secties en looproute zijn bewaard; de historie houdt de naam.</p>
+            ${state.inactiveStores
+              .map(
+                (s) => `<div class="store-row">
+                  <div class="store-row-name"><span>${esc(s.name)}</span><span class="store-row-meta">${esc(layoutSummary(s))}</span></div>
+                  <div class="store-row-actions">
+                    <button class="btn btn-ghost btn-sm" data-action="store-reactivate" data-id="${s.id}">Weer actief</button>
+                    <button class="icon-btn icon-btn-quiet" data-action="store-delete-inactive" data-id="${s.id}" aria-label="${esc(s.name)} verwijderen">${icon('trash', 18)}</button>
+                  </div>
+                </div>`,
+              )
+              .join('')}
+          </details>`
+        : ''
     }`;
 }
 
@@ -1955,24 +1985,25 @@ function viewOpties() {
 // ---------- alle data verwijderen ----------
 
 const WIPE_PHRASE = 'weet je het zeker';
+let wipeRunning = false;
 
-function wipeValid() {
+function wipeConfirmed() {
   const w = state.wipe;
   const norm = (x) => String(x || '').trim().toLocaleLowerCase('nl');
-  return !!w && !w.busy && norm(w.name) === norm(state.household?.name) && norm(w.phrase) === WIPE_PHRASE && w.ok;
+  return !!w && norm(w.name) === norm(state.household?.name) && norm(w.phrase) === WIPE_PHRASE && w.ok;
 }
+const wipeValid = () => wipeConfirmed() && !!state.wipe?.backup && !wipeRunning;
 
 function viewWissen() {
   if (state.household?.ownerUid !== state.user?.uid) {
     state.optSub = null;
     return viewOpties();
   }
-  state.wipe ||= { scope: 'content', name: '', phrase: '', ok: false, busy: false };
+  state.wipe ||= { scope: 'content', name: '', phrase: '', ok: false, backup: null, status: '' };
   const w = state.wipe;
-  const others = (state.household?.members || []).length > 1;
   const scopeBtn = (v, label, sub) => `
     <label class="wipe-scope${w.scope === v ? ' is-active' : ''}">
-      <input type="radio" name="wipe-scope" value="${v}" data-wipe="scope"${w.scope === v ? ' checked' : ''}>
+      <input type="radio" name="wipe-scope" value="${v}" data-wipe="scope"${w.scope === v ? ' checked' : ''}${wipeRunning ? ' disabled' : ''}>
       <span><strong>${label}</strong><span class="muted small">${sub}</span></span>
     </label>`;
   return `
@@ -1985,13 +2016,10 @@ function viewWissen() {
     <section class="card danger-card">
       <p class="warn">Dit is definitief. Het gaat niet naar de prullenbak en je kunt het niet ongedaan maken.</p>
       <div class="wipe-scopes" role="radiogroup" aria-label="Wat verwijderen">
-        ${scopeBtn('content', 'Alleen de inhoud', 'Lijsten, producten, historie, prullenbak en het activiteitenlog. Winkels, secties en looproutes blijven staan.')}
-        ${scopeBtn('all', 'Inhoud én winkels', 'Alles hierboven, plus winkels, ketens, eigen secties en looproutes. Standaardsecties gaan terug naar de standaard.')}
+        ${scopeBtn('content', 'Alleen de inhoud', 'Lijsten, producten, historie, de hele prullenbak en het activiteitenlog. Winkels, secties en looproutes blijven staan.')}
+        ${scopeBtn('all', 'Inhoud én winkels', 'Alles hierboven, en alle winkels worden inactief: verborgen, maar met keten, secties en looproute bewaard. Weer actief zetten kan onder Winkels. Standaardsecties gaan terug naar de standaard.')}
       </div>
-      <p class="muted small">Alleen het gedeelde deel en jouw eigen privélijst. De privélijsten van anderen blijven staan.${
-        others && w.scope === 'all' ? ' <span class="warn">Let op: privé-items van anderen kunnen daarna zonder winkel komen te staan.</span>' : ''
-      }</p>
-      <p class="muted small">Vooraf downloadt de app automatisch een backup (JSON-bestand).</p>
+      <p class="muted small">Alleen het gedeelde deel en jouw eigen privélijst. De privélijsten van anderen blijven staan.</p>
       <label class="field">
         <span class="field-label">Typ de naam van je huishouden (${esc(state.household?.name || '')})</span>
         <input class="input" data-wipe="name" value="${esc(w.name)}" autocomplete="off" autocapitalize="off">
@@ -2001,10 +2029,20 @@ function viewWissen() {
         <input class="input" data-wipe="phrase" value="${esc(w.phrase)}" autocomplete="off" autocapitalize="off">
       </label>
       <label class="check-row"><input type="checkbox" data-wipe="ok"${w.ok ? ' checked' : ''}> Ik begrijp dat dit niet terug te draaien is</label>
-      <button class="btn btn-primary btn-block btn-danger-solid" data-action="wipe-go"${wipeValid() ? '' : ' disabled'}>${
-        w.busy ? 'Bezig…' : 'Alles definitief verwijderen'
+      <button class="btn btn-ghost btn-block" data-action="wipe-backup"${wipeRunning ? ' disabled' : ''}>${
+        w.backup ? `1. Backup gedownload ✓ (${w.backup.count} dingen) · opnieuw` : '1. Backup downloaden'
       }</button>
+      <button class="btn btn-primary btn-block btn-danger-solid" data-action="wipe-go"${wipeValid() ? '' : ' disabled'}>${
+        wipeRunning ? 'Bezig…' : '2. Alles definitief verwijderen'
+      }</button>
+      ${w.status ? `<p class="muted small" role="status">${esc(w.status)}</p>` : ''}
+      ${!w.backup ? '<p class="muted small">Knop 2 werkt pas na de backup. Controleer of het bestand echt in je downloads staat.</p>' : ''}
     </section>`;
+}
+
+function updateWipeButton() {
+  const btn = document.querySelector('[data-action="wipe-go"]');
+  if (btn) btn.disabled = !wipeValid();
 }
 
 // Firestore-tijden leesbaar in de backup.
@@ -2024,38 +2062,60 @@ function downloadJson(filename, data) {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 5000);
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+// Stap 1: alles van de server ophalen en als bestand downloaden. Wat er straks
+// gewist wordt is precies wat in deze backup zit.
+async function doWipeBackup() {
+  const w = state.wipe;
+  if (!w || wipeRunning) return;
+  w.status = 'Backup maken…';
+  render();
+  try {
+    const data = await collectHouseholdData(state.hid, state.user.uid);
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`;
+    const filename = `schappies-backup-${stamp}.json`;
+    downloadJson(filename, { app: 'Schappies', version: APP_VERSION, household: { id: state.hid, name: state.household?.name || '' }, exportedAt: d.toISOString(), data });
+    const count = Object.values(data).reduce((n, arr) => n + arr.length, 0);
+    w.backup = { data, filename, count };
+    w.status = `Backup ${filename} gedownload.`;
+  } catch (err) {
+    console.error(err);
+    w.backup = null;
+    w.status = `Backup mislukt: ${friendlyError(err)}`;
+  }
+  render();
 }
 
 async function doWipe() {
   if (!wipeValid()) return;
   const w = state.wipe;
   const structure = w.scope === 'all';
-  w.busy = true;
+  const plan = wipePlan(w.backup.data, { structure });
+  wipeRunning = true;
+  w.status = 'Bezig…';
   render();
   try {
-    const data = await collectHouseholdData(state.hid, state.user.uid, { structure });
-    const d = new Date();
-    const pad = (n) => String(n).padStart(2, '0');
-    const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`;
-    downloadJson(`schappies-backup-${stamp}.json`, {
-      app: 'Schappies',
-      version: APP_VERSION,
-      household: { id: state.hid, name: state.household?.name || '' },
-      scope: structure ? 'inhoud+winkels' : 'inhoud',
-      exportedAt: new Date().toISOString(),
-      data,
+    const n = await wipeHouseholdData(state.hid, state.user, plan, {
+      structure,
+      onProgress: (done, total) => {
+        if (state.wipe) state.wipe.status = `Bezig… ${done} van ${total}`;
+        if (state.optSub === 'wissen') render();
+      },
     });
-    const n = await wipeHouseholdData(state.hid, state.user, data, { structure });
+    wipeRunning = false;
     state.wipe = null;
     state.optSub = null;
     state.view = 'lijst';
-    toast(`Klaar: ${n} dingen verwijderd. De backup staat in je downloads.`);
+    toast(`Klaar: ${n} dingen verwijderd${structure ? ', winkels staan op inactief' : ''}.`);
     render();
   } catch (err) {
     console.error(err);
-    w.busy = false;
-    toast(`Verwijderen mislukt: ${friendlyError(err)}`);
+    wipeRunning = false;
+    w.status = `Gestopt na ${err.done || 0} van ${plan.deletes.length + plan.updates.length}: ${friendlyError(err)}. De backup ${w.backup.filename} is de complete versie; maak die niet opnieuw.`;
     render();
   }
 }
@@ -2096,6 +2156,8 @@ function renderSheet() {
         ? sheetConfirmDisable(s)
         : s.mode === 'confirm-remove'
           ? sheetConfirmRemove(s)
+          : s.mode === 'confirm-store-delete'
+            ? sheetConfirmStoreDelete(s)
           : s.mode === 'finish'
             ? sheetFinish(s)
             : s.mode === 'trip-item' || s.mode === 'trip-add'
@@ -2324,6 +2386,19 @@ function sheetTripItem(s) {
             : `<button class="btn btn-ghost btn-block btn-danger" type="button" data-action="trip-remove-ask">Uit deze ronde halen</button>`
       }
     </form>`;
+}
+
+function sheetConfirmStoreDelete(s) {
+  const store = state.allStores.find((x) => x.id === s.storeId);
+  if (!store) return '<div class="sheet-body"><p class="muted">Winkel niet gevonden.</p></div>';
+  return `
+    <div class="sheet-body">
+      <h2 class="sheet-title">${esc(store.name)} verwijderen?</h2>
+      <p class="warn small">Let op: privé-items van andere leden die nog bij ${esc(store.name)} staan, worden daarna onvindbaar. Dat kun je zelf niet zien.</p>
+      <p class="muted small">De looproute van deze winkel gaat mee. De historie houdt de naam. De winkel ligt ${TRASH_DAYS} dagen in de prullenbak, daarna is hij definitief weg.</p>
+      <button class="btn btn-ghost btn-block btn-danger" data-action="store-delete-confirm">Ja, verwijderen</button>
+      <button class="btn btn-ghost btn-block" data-action="sheet-close">Annuleren</button>
+    </div>`;
 }
 
 function sheetConfirmRemove(s) {
@@ -3367,13 +3442,22 @@ function startHousehold(hid) {
       hid,
       (s) => {
         state.allStores = s;
-        state.stores = s.filter((x) => !x.deleted);
+        recomputeStores();
         got('stores');
       },
       fatal,
     ),
     watchChains(hid, (c) => ((state.chains = c), got('chains')), fatal),
-    watchItems(hid, state.user.uid, (items) => ((state.items = items), got('items')), fatal),
+    watchItems(
+      hid,
+      state.user.uid,
+      (items) => {
+        state.items = items;
+        recomputeStores();
+        got('items');
+      },
+      fatal,
+    ),
     watchProducts(
       hid,
       state.user.uid,
@@ -3721,9 +3805,12 @@ document.addEventListener('click', async (e) => {
       break;
     case 'opt-wipe':
       state.optSub = 'wissen';
-      state.wipe = null;
+      if (!wipeRunning) state.wipe = null;
       render();
       window.scrollTo(0, 0);
+      break;
+    case 'wipe-backup':
+      await doWipeBackup();
       break;
     case 'wipe-go':
       await doWipe();
@@ -3954,6 +4041,30 @@ document.addEventListener('click', async (e) => {
       state.renamingStoreId = null;
       render();
       break;
+    case 'store-reactivate': {
+      const store = state.allStores.find((x) => x.id === id);
+      if (!store) break;
+      const actionId = await run(() => updateStore(state.hid, state.user, store, { inactive: false }, `${store.name} weer actief`));
+      if (actionId) toast(`${store.name} weer actief`, actionId);
+      break;
+    }
+    case 'store-delete-inactive':
+      openSheet({ mode: 'confirm-store-delete', title: 'Winkel verwijderen', storeId: id });
+      break;
+    case 'store-delete-confirm': {
+      const sh = state.sheet;
+      closeSheet();
+      const store = state.allStores.find((x) => x.id === sh?.storeId);
+      if (!store) break;
+      const open = liveItems().filter((i) => i.storeId === store.id).length;
+      if (open) {
+        toast(`Er staan nog ${open} items bij ${store.name}. Verplaats of verwijder die eerst.`);
+        break;
+      }
+      const actionId = await run(() => updateStore(state.hid, state.user, store, { deleted: true, deletedAt: nowTs() }, `Winkel ${store.name} verwijderd`));
+      if (actionId) toast(`${store.name} verwijderd`, actionId);
+      break;
+    }
     case 'store-delete': {
       const store = storeById(id);
       if (!store) break;
@@ -3990,8 +4101,7 @@ document.addEventListener('change', async (e) => {
       render();
     } else if (t.dataset.wipe === 'ok') {
       state.wipe.ok = t.checked;
-      const btn = document.querySelector('[data-action="wipe-go"]');
-      if (btn) btn.disabled = !wipeValid();
+      updateWipeButton();
     }
     return;
   }
@@ -4155,8 +4265,7 @@ document.addEventListener('input', (e) => {
   const wf = e.target.dataset?.wipe;
   if (wf && state.wipe && wf !== 'scope' && wf !== 'ok') {
     state.wipe[wf] = e.target.value;
-    const btn = document.querySelector('[data-action="wipe-go"]');
-    if (btn) btn.disabled = !wipeValid();
+    updateWipeButton();
     return;
   }
   if (e.target.dataset?.productSearch !== undefined) {

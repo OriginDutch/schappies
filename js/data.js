@@ -13,6 +13,7 @@ import {
   query,
   where,
   getDocs,
+  getDocsFromServer,
   orderBy,
   limit,
   onSnapshot,
@@ -955,60 +956,84 @@ export async function commitCompound(hid, user, { label, ownerUid = SHARED, crea
 
 // ---------- alle data verwijderen ----------
 
-// Alles ophalen wat gewist gaat worden (ook voor de backup). Alleen gedeelde
-// data en de eigen privé-data: de privélijst van anderen blijft buiten schot.
-export async function collectHouseholdData(hid, uid, { structure = false } = {}) {
+// Alles ophalen wat geraakt wordt (ook voor de backup), rechtstreeks van de
+// server: offline zou je anders alleen de cache van dit toestel wissen.
+// Alleen gedeelde data en de eigen privé-data; privé van anderen wordt niet gelezen.
+export async function collectHouseholdData(hid, uid) {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw Object.assign(new Error('offline'), { code: 'unavailable' });
+  }
   const visible = async (name) => {
     const [a, b] = await Promise.all([
-      getDocs(query(col(hid, name), where('ownerUid', '==', SHARED))),
-      getDocs(query(col(hid, name), where('ownerUid', '==', uid))),
+      getDocsFromServer(query(col(hid, name), where('ownerUid', '==', SHARED))),
+      getDocsFromServer(query(col(hid, name), where('ownerUid', '==', uid))),
     ]);
     return [...toDocs(a), ...toDocs(b)];
   };
-  const all = async (name) => toDocs(await getDocs(col(hid, name)));
-  const out = {
+  const all = async (name) => toDocs(await getDocsFromServer(col(hid, name)));
+  return {
     items: await visible('items'),
     products: await visible('products'),
     trips: await visible('trips'),
     activity: await visible('activity'),
+    stores: await all('stores'),
+    chains: await all('chains'),
+    sections: await all('sections'),
   };
-  if (structure) {
-    out.stores = await all('stores');
-    out.chains = await all('chains');
-    out.sections = await all('sections');
-  }
-  return out;
 }
 
-// Definitief verwijderen (niet via de prullenbak). Standaardsecties worden
-// teruggezet naar de standaard in plaats van verwijderd (die heeft de app nodig).
-export async function wipeHouseholdData(hid, user, data, { structure = false } = {}) {
-  const ops = [];
-  for (const c of ['items', 'products', 'trips', 'activity']) for (const d of data[c] || []) ops.push((b) => b.delete(ref(hid, c, d.id)));
-  if (structure) {
-    for (const d of data.stores || []) ops.push((b) => b.delete(ref(hid, 'stores', d.id)));
-    for (const d of data.chains || []) ops.push((b) => b.delete(ref(hid, 'chains', d.id)));
-    for (const d of data.sections || []) {
-      const i = DEFAULT_SECTIONS.findIndex((x) => x.key === d.key);
-      if (!d.custom && i >= 0) {
-        ops.push((b) => b.update(ref(hid, 'sections', d.id), { name: DEFAULT_SECTIONS[i].name, order: i, deleted: false, updatedAt: serverTimestamp(), updatedBy: user.uid }));
-      } else {
-        ops.push((b) => b.delete(ref(hid, 'sections', d.id)));
-      }
-    }
+// Plan maken: wat wordt verwijderd en wat bijgewerkt.
+// structure = 'Inhoud én winkels': winkels worden inactief (niet verwijderd),
+// standaardsecties terug naar de standaard. Ketens, eigen secties en looproutes blijven.
+// In beide gevallen gaat de prullenbak helemaal leeg (ook winkels en eigen secties daarin).
+export function wipePlan(data, { structure = false } = {}) {
+  const deletes = [];
+  const updates = [];
+  for (const c of ['items', 'products', 'trips', 'activity']) for (const d of data[c] || []) deletes.push({ col: c, id: d.id });
+  for (const d of data.stores || []) {
+    if (d.deleted) deletes.push({ col: 'stores', id: d.id });
+    else if (structure && !d.inactive) updates.push({ col: 'stores', id: d.id, data: { inactive: true } });
   }
+  for (const d of data.sections || []) {
+    const i = DEFAULT_SECTIONS.findIndex((x) => x.key === d.key);
+    const standard = !d.custom && i >= 0;
+    if (d.deleted && !standard) deletes.push({ col: 'sections', id: d.id });
+    else if (structure && standard) updates.push({ col: 'sections', id: d.id, data: { name: DEFAULT_SECTIONS[i].name, order: i, deleted: false } });
+  }
+  return { deletes, updates };
+}
+
+// Uitvoeren in stukken van 400. onProgress(n) na elk stuk; bij een fout zit
+// het aantal dat al gelukt is in err.done.
+export async function wipeHouseholdData(hid, user, plan, { structure = false, onProgress } = {}) {
+  const ops = [
+    ...plan.deletes.map((t) => (b) => b.delete(ref(hid, t.col, t.id))),
+    ...plan.updates.map((t) => (b) => b.update(ref(hid, t.col, t.id), { ...t.data, updatedAt: serverTimestamp(), updatedBy: user.uid })),
+  ];
+  let done = 0;
   for (let i = 0; i < ops.length; i += 400) {
+    const chunk = ops.slice(i, i + 400);
     const batch = writeBatch(db);
-    ops.slice(i, i + 400).forEach((op) => op(batch));
-    await batch.commit();
+    chunk.forEach((op) => op(batch));
+    try {
+      await Promise.race([
+        batch.commit(),
+        new Promise((_, reject) => setTimeout(() => reject(Object.assign(new Error('timeout'), { code: 'unavailable' })), 30000)),
+      ]);
+    } catch (err) {
+      err.done = done;
+      throw err;
+    }
+    done += chunk.length;
+    onProgress?.(done, ops.length);
   }
   const batch = writeBatch(db);
   logAction(batch, hid, user, {
     type: 'household.wiped',
-    label: structure ? 'Alle data verwijderd (ook winkels en secties)' : 'Alle data verwijderd (lijsten, producten, historie)',
+    label: structure ? 'Alle data verwijderd, winkels op inactief' : 'Alle data verwijderd (lijsten, producten, historie)',
   });
-  await batch.commit();
-  return ops.length;
+  await batch.commit().catch(() => {});
+  return done;
 }
 
 // Suggestie voor de vaste winkel beantwoorden, als transactie: wie het eerst

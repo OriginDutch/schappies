@@ -993,6 +993,17 @@ select.input {
   margin-top: 0;
 }
 
+.inactive-stores summary {
+  cursor: pointer;
+}
+
+.inactive-stores .store-row-name {
+  display: grid;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
 /* ---------- ronde afronden ---------- */
 
 .finish-list {

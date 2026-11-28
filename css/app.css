@@ -934,6 +934,51 @@ select.input {
   gap: 2px;
 }
 
+/* ---------- gevarenzone ---------- */
+
+.danger-card {
+  border-color: var(--danger);
+}
+
+.wipe-scopes {
+  display: grid;
+  gap: 8px;
+}
+
+.wipe-scope {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  cursor: pointer;
+}
+
+.wipe-scope.is-active {
+  border-color: var(--danger);
+}
+
+.wipe-scope > span {
+  display: grid;
+  gap: 2px;
+}
+
+.wipe-scope input {
+  margin-top: 3px;
+}
+
+.btn-danger-solid:not(:disabled) {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 /* ---------- ronde afronden ---------- */
 
 .finish-list {

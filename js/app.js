@@ -47,6 +47,8 @@ import {
   checkHouseholdAccess,
   finishRound,
   answerSuggestion as answerSuggestionTx,
+  collectHouseholdData,
+  wipeHouseholdData,
   watchTrips,
   commitCompound,
   newItemDoc,
@@ -611,7 +613,14 @@ function renderView() {
   if (state.view === 'lijst') el.innerHTML = viewLijst();
   else if (state.view === 'winkels') el.innerHTML = viewWinkels();
   else if (state.view === 'opties')
-    el.innerHTML = state.optSub === 'secties' ? viewSecties() : state.optSub === 'prullenbak' ? viewPrullenbak() : viewOpties();
+    el.innerHTML =
+      state.optSub === 'secties'
+        ? viewSecties()
+        : state.optSub === 'prullenbak'
+          ? viewPrullenbak()
+          : state.optSub === 'wissen'
+            ? viewWissen()
+            : viewOpties();
   else if (state.view === 'historie') el.innerHTML = viewHistorie();
   else if (state.view === 'producten') el.innerHTML = viewProducten();
   else el.innerHTML = viewPlaceholder('', '');
@@ -1908,6 +1917,18 @@ function viewOpties() {
       </div>
     </section>
 
+    ${
+      isOwner
+        ? `<section class="card danger-card">
+            <h2 class="card-title">Gevarenzone</h2>
+            <button class="row-link" data-action="opt-wipe">
+              <span>Alle data verwijderen</span>
+              ${icon('next', 18)}
+            </button>
+          </section>`
+        : ''
+    }
+
     <section class="card">
       <h2 class="card-title">Over</h2>
       <dl class="rows">
@@ -1916,6 +1937,114 @@ function viewOpties() {
         <div class="row"><dt>Undo</dt><dd>${state.activityReady ? 'Actief' : 'Wacht op index'}</dd></div>
       </dl>
     </section>`;
+}
+
+// ---------- alle data verwijderen ----------
+
+const WIPE_PHRASE = 'weet je het zeker';
+
+function wipeValid() {
+  const w = state.wipe;
+  const norm = (x) => String(x || '').trim().toLocaleLowerCase('nl');
+  return !!w && !w.busy && norm(w.name) === norm(state.household?.name) && norm(w.phrase) === WIPE_PHRASE && w.ok;
+}
+
+function viewWissen() {
+  if (state.household?.ownerUid !== state.user?.uid) {
+    state.optSub = null;
+    return viewOpties();
+  }
+  state.wipe ||= { scope: 'content', name: '', phrase: '', ok: false, busy: false };
+  const w = state.wipe;
+  const others = (state.household?.members || []).length > 1;
+  const scopeBtn = (v, label, sub) => `
+    <label class="wipe-scope${w.scope === v ? ' is-active' : ''}">
+      <input type="radio" name="wipe-scope" value="${v}" data-wipe="scope"${w.scope === v ? ' checked' : ''}>
+      <span><strong>${label}</strong><span class="muted small">${sub}</span></span>
+    </label>`;
+  return `
+    <header class="page-head">
+      <div>
+        <button class="back-link" data-action="opt-back">${icon('back', 16)} Opties</button>
+        <h1 class="page-title">Alle data verwijderen</h1>
+      </div>
+    </header>
+    <section class="card danger-card">
+      <p class="warn">Dit is definitief. Het gaat niet naar de prullenbak en je kunt het niet ongedaan maken.</p>
+      <div class="wipe-scopes" role="radiogroup" aria-label="Wat verwijderen">
+        ${scopeBtn('content', 'Alleen de inhoud', 'Lijsten, producten, historie, prullenbak en het activiteitenlog. Winkels, secties en looproutes blijven staan.')}
+        ${scopeBtn('all', 'Inhoud én winkels', 'Alles hierboven, plus winkels, ketens, eigen secties en looproutes. Standaardsecties gaan terug naar de standaard.')}
+      </div>
+      <p class="muted small">Alleen het gedeelde deel en jouw eigen privélijst. De privélijsten van anderen blijven staan.${
+        others && w.scope === 'all' ? ' <span class="warn">Let op: privé-items van anderen kunnen daarna zonder winkel komen te staan.</span>' : ''
+      }</p>
+      <p class="muted small">Vooraf downloadt de app automatisch een backup (JSON-bestand).</p>
+      <label class="field">
+        <span class="field-label">Typ de naam van je huishouden (${esc(state.household?.name || '')})</span>
+        <input class="input" data-wipe="name" value="${esc(w.name)}" autocomplete="off" autocapitalize="off">
+      </label>
+      <label class="field">
+        <span class="field-label">Typ: ${WIPE_PHRASE}</span>
+        <input class="input" data-wipe="phrase" value="${esc(w.phrase)}" autocomplete="off" autocapitalize="off">
+      </label>
+      <label class="check-row"><input type="checkbox" data-wipe="ok"${w.ok ? ' checked' : ''}> Ik begrijp dat dit niet terug te draaien is</label>
+      <button class="btn btn-primary btn-block btn-danger-solid" data-action="wipe-go"${wipeValid() ? '' : ' disabled'}>${
+        w.busy ? 'Bezig…' : 'Alles definitief verwijderen'
+      }</button>
+    </section>`;
+}
+
+// Firestore-tijden leesbaar in de backup.
+function plain(v) {
+  if (v && typeof v.toDate === 'function') return v.toDate().toISOString();
+  if (Array.isArray(v)) return v.map(plain);
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, plain(x)]));
+  return v;
+}
+
+function downloadJson(filename, data) {
+  const blob = new Blob([JSON.stringify(plain(data), null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+async function doWipe() {
+  if (!wipeValid()) return;
+  const w = state.wipe;
+  const structure = w.scope === 'all';
+  w.busy = true;
+  render();
+  try {
+    const data = await collectHouseholdData(state.hid, state.user.uid, { structure });
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`;
+    downloadJson(`schappies-backup-${stamp}.json`, {
+      app: 'Schappies',
+      version: APP_VERSION,
+      household: { id: state.hid, name: state.household?.name || '' },
+      scope: structure ? 'inhoud+winkels' : 'inhoud',
+      exportedAt: new Date().toISOString(),
+      data,
+    });
+    const n = await wipeHouseholdData(state.hid, state.user, data, { structure });
+    state.wipe = null;
+    state.optSub = null;
+    state.view = 'lijst';
+    toast(`Klaar: ${n} dingen verwijderd. De backup staat in je downloads.`);
+    render();
+  } catch (err) {
+    console.error(err);
+    w.busy = false;
+    toast(`Verwijderen mislukt: ${friendlyError(err)}`);
+    render();
+  }
 }
 
 // ---------- sheet (onderin uitschuivend paneel) ----------
@@ -3577,6 +3706,15 @@ document.addEventListener('click', async (e) => {
       state.layoutNewSection = null;
       render();
       break;
+    case 'opt-wipe':
+      state.optSub = 'wissen';
+      state.wipe = null;
+      render();
+      window.scrollTo(0, 0);
+      break;
+    case 'wipe-go':
+      await doWipe();
+      break;
     case 'opt-trash':
       state.optSub = 'prullenbak';
       render();
@@ -3833,6 +3971,17 @@ document.addEventListener('change', async (e) => {
     return;
   }
 
+  if (t.dataset.wipe && state.wipe) {
+    if (t.dataset.wipe === 'scope') {
+      state.wipe.scope = t.value;
+      render();
+    } else if (t.dataset.wipe === 'ok') {
+      state.wipe.ok = t.checked;
+      const btn = document.querySelector('[data-action="wipe-go"]');
+      if (btn) btn.disabled = !wipeValid();
+    }
+    return;
+  }
   if (t.dataset.productChain && state.sheet?.mode === 'product') {
     state.sheet.chainSections[t.dataset.productChain] = t.value;
     state.sheet.chainTouched[t.dataset.productChain] = true;
@@ -3990,6 +4139,13 @@ document.addEventListener('change', async (e) => {
 });
 
 document.addEventListener('input', (e) => {
+  const wf = e.target.dataset?.wipe;
+  if (wf && state.wipe && wf !== 'scope' && wf !== 'ok') {
+    state.wipe[wf] = e.target.value;
+    const btn = document.querySelector('[data-action="wipe-go"]');
+    if (btn) btn.disabled = !wipeValid();
+    return;
+  }
   if (e.target.dataset?.productSearch !== undefined) {
     state.productQuery = e.target.value;
     const box = document.getElementById('product-list');

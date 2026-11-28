@@ -12,6 +12,7 @@ import {
   collection,
   query,
   where,
+  getDocs,
   orderBy,
   limit,
   onSnapshot,
@@ -950,6 +951,64 @@ export async function commitCompound(hid, user, { label, ownerUid = SHARED, crea
     await batch.commit();
   }
   return { actionId: aRef.id, ids: createRefs.map((r) => r.id) };
+}
+
+// ---------- alle data verwijderen ----------
+
+// Alles ophalen wat gewist gaat worden (ook voor de backup). Alleen gedeelde
+// data en de eigen privé-data: de privélijst van anderen blijft buiten schot.
+export async function collectHouseholdData(hid, uid, { structure = false } = {}) {
+  const visible = async (name) => {
+    const [a, b] = await Promise.all([
+      getDocs(query(col(hid, name), where('ownerUid', '==', SHARED))),
+      getDocs(query(col(hid, name), where('ownerUid', '==', uid))),
+    ]);
+    return [...toDocs(a), ...toDocs(b)];
+  };
+  const all = async (name) => toDocs(await getDocs(col(hid, name)));
+  const out = {
+    items: await visible('items'),
+    products: await visible('products'),
+    trips: await visible('trips'),
+    activity: await visible('activity'),
+  };
+  if (structure) {
+    out.stores = await all('stores');
+    out.chains = await all('chains');
+    out.sections = await all('sections');
+  }
+  return out;
+}
+
+// Definitief verwijderen (niet via de prullenbak). Standaardsecties worden
+// teruggezet naar de standaard in plaats van verwijderd (die heeft de app nodig).
+export async function wipeHouseholdData(hid, user, data, { structure = false } = {}) {
+  const ops = [];
+  for (const c of ['items', 'products', 'trips', 'activity']) for (const d of data[c] || []) ops.push((b) => b.delete(ref(hid, c, d.id)));
+  if (structure) {
+    for (const d of data.stores || []) ops.push((b) => b.delete(ref(hid, 'stores', d.id)));
+    for (const d of data.chains || []) ops.push((b) => b.delete(ref(hid, 'chains', d.id)));
+    for (const d of data.sections || []) {
+      const i = DEFAULT_SECTIONS.findIndex((x) => x.key === d.key);
+      if (!d.custom && i >= 0) {
+        ops.push((b) => b.update(ref(hid, 'sections', d.id), { name: DEFAULT_SECTIONS[i].name, order: i, deleted: false, updatedAt: serverTimestamp(), updatedBy: user.uid }));
+      } else {
+        ops.push((b) => b.delete(ref(hid, 'sections', d.id)));
+      }
+    }
+  }
+  for (let i = 0; i < ops.length; i += 400) {
+    const batch = writeBatch(db);
+    ops.slice(i, i + 400).forEach((op) => op(batch));
+    await batch.commit();
+  }
+  const batch = writeBatch(db);
+  logAction(batch, hid, user, {
+    type: 'household.wiped',
+    label: structure ? 'Alle data verwijderd (ook winkels en secties)' : 'Alle data verwijderd (lijsten, producten, historie)',
+  });
+  await batch.commit();
+  return ops.length;
 }
 
 // Suggestie voor de vaste winkel beantwoorden, als transactie: wie het eerst

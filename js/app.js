@@ -285,7 +285,11 @@ const fallbackSection = () => sectionByKey('overig') || state.sections[state.sec
 
 const chainById = (id) => state.chains.find((c) => c.id === id) || null;
 const chainOf = (store) => chainById(store?.chainId);
-const storesOfChain = (chainId) => state.stores.filter((s) => s.chainId === chainId);
+// Filialen van een keten, ook inactieve (die bewaren hun looproute); actieve eerst.
+const storesOfChain = (chainId) =>
+  (state.allStores || []).filter((s) => !s.deleted && s.chainId === chainId).sort((a, b) => !!a.inactive - !!b.inactive);
+// Naam van een winkel, ook als hij inactief is (voor historie en statistieken).
+const storeName = (id) => (state.allStores || []).find((s) => s.id === id && !s.deleted)?.name || null;
 const isChainSection = (s) => !!s?.custom && !!s.chainId;
 const parentKeyOf = (s) => (s ? (s.custom ? s.parentKey || 'overig' : s.key) : null);
 
@@ -589,8 +593,17 @@ function needsMigration() {
   );
 }
 
+let renderPending = false;
 function render() {
   if (!ready()) return;
+  // Niet opnieuw opbouwen terwijl je op de wis-pagina typt (toetsenbord blijft open);
+  // zodra je het veld verlaat alsnog.
+  const ae = document.activeElement;
+  if (ae?.dataset?.wipe && ae.type !== 'radio' && ae.type !== 'checkbox' && state.optSub === 'wissen') {
+    renderPending = true;
+    return;
+  }
+  renderPending = false;
   if (!state.migrating && needsMigration()) {
     state.migrating = true;
     run(() =>
@@ -985,9 +998,9 @@ function productStats(p) {
   const top = counts.sort((a, b) => b[1] - a[1])[0];
   return {
     total,
-    mostlyAt: top ? storeById(top[0])?.name || null : null,
+    mostlyAt: top ? storeName(top[0]) : null,
     last: p.lastBoughtAt ? formatWhen(p.lastBoughtAt) : null,
-    lastAt: p.lastBoughtStoreId ? storeById(p.lastBoughtStoreId)?.name || null : null,
+    lastAt: p.lastBoughtStoreId ? storeName(p.lastBoughtStoreId) : null,
   };
 }
 
@@ -1000,7 +1013,7 @@ function productRows() {
   return shown
     .map((p) => {
       const st = productStats(p);
-      const meta = [storeById(p.preferredStoreId)?.name, st.total ? `${st.total}× gekocht` : null, p.recurring ? 'iedere keer' : null]
+      const meta = [storeName(p.preferredStoreId), st.total ? `${st.total}× gekocht` : null, p.recurring ? 'iedere keer' : null]
         .filter(Boolean)
         .join(' · ');
       return `<button class="product-row" data-action="product-open" data-id="${esc(p.id)}">
@@ -1235,7 +1248,7 @@ async function restoreFromTrash(colName, id) {
     const after = { deleted: false, archived: false, checked: false, deletedAt: null };
     const before = { ...back, archived: true, checked: !!i?.checked };
     // Winkel bestaat niet meer: naar de vaste winkel (of de eerste), anders zie je het nergens.
-    if (!storeById(i?.storeId)) {
+    if (!storeName(i?.storeId)) {
       const p = liveProduct(i?.productId);
       const to = storeById(p?.preferredStoreId) || state.stores[0];
       if (!to) return toast('Er is geen winkel om het item in terug te zetten');
@@ -1338,7 +1351,7 @@ function viewWinkels() {
                   return `
                     <div class="store-row">
                       <button class="store-row-name" data-action="layout-open" data-id="${s.id}" aria-label="Indeling van ${esc(s.name)}">
-                        <span>${esc(s.name)}</span>
+                        <span>${esc(s.name)}${s.inactive ? ' <span class="tag">inactief</span>' : ''}</span>
                         <span class="store-row-meta">${chainOf(s) && chainOf(s).name !== s.name ? `${esc(chainOf(s).name)} · ` : ''}${esc(layoutSummary(s))}${n ? ` · ${n} open` : ''} ${icon('next', 14)}</span>
                       </button>
                       <div class="store-row-actions">
@@ -1358,7 +1371,7 @@ function viewWinkels() {
 
     ${
       state.inactiveStores.length
-        ? `<details class="card inactive-stores">
+        ? `<details class="card inactive-stores"${state.inactiveOpen ? ' open' : ''} data-details="inactive">
             <summary class="card-title">Inactieve winkels (${state.inactiveStores.length})</summary>
             <p class="muted small">Verborgen in de winkelbalk. Keten, secties en looproute zijn bewaard; de historie houdt de naam.</p>
             ${state.inactiveStores
@@ -1990,9 +2003,11 @@ let wipeRunning = false;
 function wipeConfirmed() {
   const w = state.wipe;
   const norm = (x) => String(x || '').trim().toLocaleLowerCase('nl');
-  return !!w && norm(w.name) === norm(state.household?.name) && norm(w.phrase) === WIPE_PHRASE && w.ok;
+  const name = norm(state.household?.name);
+  return !!w && !!name && norm(w.name) === name && norm(w.phrase) === WIPE_PHRASE && w.ok;
 }
-const wipeValid = () => wipeConfirmed() && !!state.wipe?.backup && !wipeRunning;
+let backupRunning = false;
+const wipeValid = () => wipeConfirmed() && !!state.wipe?.backup && !wipeRunning && !backupRunning;
 
 function viewWissen() {
   if (state.household?.ownerUid !== state.user?.uid) {
@@ -2029,14 +2044,14 @@ function viewWissen() {
         <input class="input" data-wipe="phrase" value="${esc(w.phrase)}" autocomplete="off" autocapitalize="off">
       </label>
       <label class="check-row"><input type="checkbox" data-wipe="ok"${w.ok ? ' checked' : ''}> Ik begrijp dat dit niet terug te draaien is</label>
-      <button class="btn btn-ghost btn-block" data-action="wipe-backup"${wipeRunning ? ' disabled' : ''}>${
-        w.backup ? `1. Backup gedownload ✓ (${w.backup.count} dingen) · opnieuw` : '1. Backup downloaden'
+      <button class="btn btn-ghost btn-block" data-action="wipe-backup"${wipeRunning || backupRunning ? ' disabled' : ''}>${
+        backupRunning ? 'Backup maken…' : w.backup ? `1. Backup gedownload ✓ · opnieuw` : '1. Backup downloaden'
       }</button>
       <button class="btn btn-primary btn-block btn-danger-solid" data-action="wipe-go"${wipeValid() ? '' : ' disabled'}>${
         wipeRunning ? 'Bezig…' : '2. Alles definitief verwijderen'
       }</button>
       ${w.status ? `<p class="muted small" role="status">${esc(w.status)}</p>` : ''}
-      ${!w.backup ? '<p class="muted small">Knop 2 werkt pas na de backup. Controleer of het bestand echt in je downloads staat.</p>' : ''}
+      <p class="muted small">Knop 2 werkt pas na de backup. Controleer of ${w.backup ? `<strong>${esc(w.backup.filename)}</strong>` : 'het bestand'} echt in je downloads staat voordat je verdergaat.</p>
     </section>`;
 }
 
@@ -2069,7 +2084,9 @@ function downloadJson(filename, data) {
 // gewist wordt is precies wat in deze backup zit.
 async function doWipeBackup() {
   const w = state.wipe;
-  if (!w || wipeRunning) return;
+  if (!w || wipeRunning || backupRunning) return;
+  backupRunning = true;
+  w.backup = null;
   w.status = 'Backup maken…';
   render();
   try {
@@ -2079,14 +2096,14 @@ async function doWipeBackup() {
     const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`;
     const filename = `schappies-backup-${stamp}.json`;
     downloadJson(filename, { app: 'Schappies', version: APP_VERSION, household: { id: state.hid, name: state.household?.name || '' }, exportedAt: d.toISOString(), data });
-    const count = Object.values(data).reduce((n, arr) => n + arr.length, 0);
-    w.backup = { data, filename, count };
+    w.backup = { data, filename };
     w.status = `Backup ${filename} gedownload.`;
   } catch (err) {
     console.error(err);
     w.backup = null;
     w.status = `Backup mislukt: ${friendlyError(err)}`;
   }
+  backupRunning = false;
   render();
 }
 
@@ -2099,7 +2116,7 @@ async function doWipe() {
   w.status = 'Bezig…';
   render();
   try {
-    const n = await wipeHouseholdData(state.hid, state.user, plan, {
+    await wipeHouseholdData(state.hid, state.user, plan, {
       structure,
       onProgress: (done, total) => {
         if (state.wipe) state.wipe.status = `Bezig… ${done} van ${total}`;
@@ -2110,12 +2127,12 @@ async function doWipe() {
     state.wipe = null;
     state.optSub = null;
     state.view = 'lijst';
-    toast(`Klaar: ${n} dingen verwijderd${structure ? ', winkels staan op inactief' : ''}.`);
+    toast(`Klaar: ${plan.deletes.length} verwijderd${structure ? `, ${plan.updates.filter((u) => u.col === 'stores').length} winkels op inactief` : ''}.`);
     render();
   } catch (err) {
     console.error(err);
     wipeRunning = false;
-    w.status = `Gestopt na ${err.done || 0} van ${plan.deletes.length + plan.updates.length}: ${friendlyError(err)}. De backup ${w.backup.filename} is de complete versie; maak die niet opnieuw.`;
+    w.status = `Gestopt na ${err.done || 0} van ${plan.deletes.length + plan.updates.length}: ${friendlyError(err)}. Wat nog in de wachtrij staat kan later alsnog doorgaan. De backup ${w.backup.filename} is de complete versie; maak die niet opnieuw.`;
     render();
   }
 }
@@ -3805,7 +3822,8 @@ document.addEventListener('click', async (e) => {
       break;
     case 'opt-wipe':
       state.optSub = 'wissen';
-      if (!wipeRunning) state.wipe = null;
+      // Na een mislukte poging de backup en melding bewaren.
+      if (!wipeRunning && !state.wipe?.status?.startsWith('Gestopt')) state.wipe = null;
       render();
       window.scrollTo(0, 0);
       break;
@@ -4044,7 +4062,8 @@ document.addEventListener('click', async (e) => {
     case 'store-reactivate': {
       const store = state.allStores.find((x) => x.id === id);
       if (!store) break;
-      const actionId = await run(() => updateStore(state.hid, state.user, store, { inactive: false }, `${store.name} weer actief`));
+      const order = Math.max(-1, ...state.stores.map((x) => x.order ?? 0)) + 1;
+      const actionId = await run(() => updateStore(state.hid, state.user, store, { inactive: false, order }, `${store.name} weer actief`));
       if (actionId) toast(`${store.name} weer actief`, actionId);
       break;
     }
@@ -4079,6 +4098,31 @@ document.addEventListener('click', async (e) => {
     }
   }
 });
+
+// Uitgestelde render pas als er niet net op een knop gedrukt wordt (anders
+// verdwijnt die knop onder je vinger en mis je de klik).
+let pointerIsDown = false;
+document.addEventListener('pointerdown', () => (pointerIsDown = true), true);
+document.addEventListener(
+  'pointerup',
+  () => {
+    pointerIsDown = false;
+    if (renderPending) setTimeout(() => renderPending && render(), 60);
+  },
+  true,
+);
+document.addEventListener('focusout', (e) => {
+  if (renderPending && e.target?.dataset?.wipe && !pointerIsDown) setTimeout(() => renderPending && render(), 0);
+});
+
+// Open/dicht van uitklapkopjes onthouden over renders heen.
+document.addEventListener(
+  'toggle',
+  (e) => {
+    if (e.target?.dataset?.details === 'inactive') state.inactiveOpen = e.target.open;
+  },
+  true,
+);
 
 document.addEventListener('change', async (e) => {
   const t = e.target;

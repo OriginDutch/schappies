@@ -979,6 +979,20 @@ select.input {
   cursor: not-allowed;
 }
 
+.group-part {
+  margin: 10px 0 0;
+  padding: 6px 0 4px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+  border-top: 1px solid var(--divider);
+}
+
+.group-title + .group-part {
+  border-top: none;
+  margin-top: 0;
+}
+
 /* ---------- ronde afronden ---------- */
 
 .finish-list {

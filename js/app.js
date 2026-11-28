@@ -735,11 +735,20 @@ function groupForStore(store, items) {
   return [...groups.values()]
     .sort((a, b) => a.sort - b.sort)
     .map((g) => {
-      const sorted = g.items.sort((a, b) => a.si - b.si || a.item.name.localeCompare(b.item.name, 'nl'));
-      const sub = g.aisle
-        ? layout[g.sort].sectionIds.filter((id) => g.sections.has(id)).map((id) => sectionById(id).name.toLocaleLowerCase('nl')).join(' · ')
-        : '';
-      return { ...g, sub, items: sorted.map((x) => x.item) };
+      // Binnen een sectie: in de volgorde waarin ze zijn toegevoegd.
+      const added = (i) => toMillisSafe(i.createdAt) || Date.now();
+      const sorted = g.items.sort((a, b) => a.si - b.si || added(a.item) - added(b.item));
+      const ids = g.aisle ? layout[g.sort].sectionIds.filter((id) => g.sections.has(id)) : [];
+      // Twee of meer secties met items in dit gangpad: tussenkopjes per sectie.
+      const parts =
+        ids.length >= 2
+          ? ids.map((id) => ({
+              name: sectionById(id).name,
+              items: sorted.filter((x) => (displaySection(store, x.item.sectionId) || fallback)?.id === id).map((x) => x.item),
+            }))
+          : null;
+      const sub = g.aisle && !parts ? ids.map((id) => sectionById(id).name.toLocaleLowerCase('nl')).join(' · ') : '';
+      return { ...g, sub, parts, items: sorted.map((x) => x.item) };
     });
 }
 
@@ -855,7 +864,11 @@ function viewLijst() {
             ? `<span class="group-aisle">${esc(g.title)}</span><span class="group-sub">${esc(g.sub)}</span>`
             : `<span class="group-sub">${esc(g.title)}${g.unplaced ? ' · niet ingedeeld' : ''}</span>`
         }</h2>
-        ${g.items.map(itemRow).join('')}
+        ${
+          g.parts
+            ? g.parts.map((p) => `<h3 class="group-part">${esc(p.name)}</h3>${p.items.map(itemRow).join('')}`).join('')
+            : g.items.map(itemRow).join('')
+        }
       </section>`,
       )
       .join('')}

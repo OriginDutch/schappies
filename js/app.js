@@ -2738,7 +2738,7 @@ function endSwipe(e) {
   suppressUntil = Date.now() + 350;
   const item = state.items.find((i) => i.id === id);
   if (!item) return;
-  if (dx < -SWIPE_MIN && !item.checked) openForward(item); // afgevinkt: niet doorsturen
+  if (dx < -SWIPE_MIN && !item.checked) setTimeout(() => openForward(item), 50); // afgevinkt: niet doorsturen
   else if (dx > SWIPE_MIN) toggleItem(item);
 }
 document.addEventListener('pointerup', endSwipe);
@@ -3596,7 +3596,10 @@ function closeSheetSafe() {
 document.addEventListener('click', async (e) => {
   const el = e.target.closest('[data-action], [data-nav], [data-list], [data-store], [data-theme-set]');
   if (!el || el.disabled) return;
-  if (Date.now() < suppressUntil && el.closest('.item[data-swipe]')) {
+  // Na een swipe stuurt de telefoon soms nog een 'klik' op de plek waar je
+  // vinger losliet. Die negeren, ook als daar intussen de achtergrond van het
+  // doorstuurscherm ligt (die zou het scherm meteen weer sluiten).
+  if (Date.now() < suppressUntil) {
     suppressUntil = 0;
     return;
   }

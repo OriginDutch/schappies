@@ -38,10 +38,19 @@ export function capitalize(s) {
 // "500 g wortels" → { qty: 500, unit: 'g', name: 'Wortels' }
 // "2 melk"        → { qty: 2, unit: null, name: 'Melk' }
 // "melk"          → { qty: null, unit: null, name: 'Melk' }
+// "gehakt 500g"   → { qty: 500, unit: 'g', name: 'Gehakt' }
+// "1 meel 500g"   → { qty: 1, unit: null, name: 'Meel 500g' } (vooraan gaat voor)
 export function parseQuickAdd(raw) {
   const text = String(raw || '').trim().replace(/\s+/g, ' ');
   const m = text.match(/^(\d+(?:[.,]\d+)?)\s*([a-zA-Z]+)?\s+(.+)$/);
-  if (!m) return { qty: null, unit: null, name: capitalize(text) };
+  if (!m) {
+    // Hoeveelheid achteraan, alleen mét eenheid: "gehakt 500g", "paprika 2x".
+    // Een los getal achteraan ("Paprika 2", "Fanta 1.5") hoort bij de naam.
+    const t = text.match(/^(.+?)\s+(\d+(?:[.,]\d+)?)\s*([a-zA-Z]+)$/);
+    const unit = t && UNIT_ALIASES[t[3].toLowerCase()];
+    if (unit) return { qty: parseFloat(t[2].replace(',', '.')), unit, name: capitalize(t[1]) };
+    return { qty: null, unit: null, name: capitalize(text) };
+  }
   const qty = parseFloat(m[1].replace(',', '.'));
   const word = (m[2] || '').toLowerCase();
   if (word && UNIT_ALIASES[word]) return { qty, unit: UNIT_ALIASES[word], name: capitalize(m[3]) };

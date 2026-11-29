@@ -1066,6 +1066,58 @@ select.input {
   display: none;
 }
 
+/* Suggesties tijdens het typen */
+.suggest-strip {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 100%;
+  display: flex;
+  gap: 8px;
+  padding: 8px 16px;
+  overflow-x: auto;
+  background: var(--bg);
+  border-top: 1px solid var(--divider);
+  scrollbar-width: none;
+}
+
+.suggest-strip[hidden] {
+  display: none;
+}
+
+.suggest-inline {
+  position: static;
+  padding: 0;
+  border: none;
+  flex-wrap: wrap;
+}
+
+.suggest-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.suggest-meta {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.suggest-chip.is-on-list {
+  opacity: 0.7;
+}
+
 .addbar-input {
   flex: 1;
   min-width: 0;

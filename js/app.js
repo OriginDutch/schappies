@@ -70,6 +70,7 @@ import {
   capitalize,
   parseLayoutText,
   nameSimilarity,
+  splitForSuggest,
 } from './parse.js';
 import { initTheme, getThemePref, setThemePref } from './theme.js';
 
@@ -565,8 +566,10 @@ function mountShell() {
         <div id="view" class="view"></div>
         <form class="addbar" id="addbar" data-form="quick-add" autocomplete="off" hidden>
           <label class="sr-only" for="add-input">Product toevoegen</label>
-          <input id="add-input" class="input addbar-input" name="q" list="product-names"
-            placeholder="Product toevoegen…" enterkeyhint="done" autocomplete="off" maxlength="80" autocapitalize="sentences">
+          <div class="suggest-strip" id="add-suggest" role="listbox" aria-label="Suggesties" hidden></div>
+          <input id="add-input" class="input addbar-input" name="q" data-suggest="add-suggest"
+            placeholder="Product toevoegen…" enterkeyhint="done" autocomplete="off" maxlength="80" autocapitalize="sentences"
+            aria-autocomplete="list" aria-controls="add-suggest">
           <button class="btn btn-primary addbar-btn" type="submit" aria-label="Toevoegen">${icon('plus', 22)}</button>
           <datalist id="product-names"></datalist>
         </form>
@@ -2394,7 +2397,9 @@ function sheetTripItem(s) {
         adding
           ? `<label class="field">
               <span class="field-label">Product</span>
-              <input class="input" data-field="name" value="${esc(s.name || '')}" maxlength="80" list="product-names" placeholder="Bijv. Kaas" data-autofocus autocapitalize="sentences">
+              <input class="input" data-field="name" value="${esc(s.name || '')}" maxlength="80" placeholder="Bijv. Kaas" data-autofocus autocapitalize="sentences"
+                data-suggest="trip-suggest" data-suggest-owner="${esc(t?.ownerUid || SHARED)}" autocomplete="off" aria-autocomplete="list" aria-controls="trip-suggest">
+              <div class="suggest-strip suggest-inline" id="trip-suggest" role="listbox" aria-label="Suggesties" hidden></div>
             </label>`
           : ''
       }
@@ -2770,6 +2775,104 @@ async function toggleItem(item) {
   const actionId = await run(() => setItemChecked(state.hid, state.user, item, !item.checked, productOwner(item.productId)));
   if (actionId) toast(`${item.name} ${item.checked ? 'teruggezet' : 'afgevinkt'}`, actionId);
 }
+
+// ---------- suggesties tijdens het typen ----------
+
+const SUGGEST_MAX = 5;
+
+// Producten die bij de getypte tekst passen. ownerUid: van welke lijst
+// (gedeeld ziet alleen gedeelde producten; privé ziet eigen + gedeelde).
+function productSuggestions(query, ownerUid) {
+  const q = query.trim().toLocaleLowerCase('nl');
+  if (q.length < 1) return [];
+  const seen = new Set();
+  const scored = [];
+  for (const p of state.products.values()) {
+    if (p.deleted || !p.name) continue;
+    if (!(p.ownerUid === SHARED || p.ownerUid === ownerUid)) continue;
+    const name = p.name.toLocaleLowerCase('nl');
+    if (seen.has(name)) continue; // privé en gedeeld met dezelfde naam: één keer tonen
+    let rank;
+    if (name.startsWith(q)) rank = 0;
+    else if (name.split(/[\s-]+/).some((w) => w.startsWith(q))) rank = 1;
+    else if (name.includes(q)) rank = 2;
+    else continue;
+    if (name === q) rank = -1;
+    seen.add(name);
+    const bought = Object.values(p.storeCounts || {}).reduce((n, v) => n + (v > 0 ? v : 0), 0);
+    scored.push({ p, rank, bought });
+  }
+  return scored
+    .sort((a, b) => a.rank - b.rank || b.bought - a.bought || a.p.name.localeCompare(b.p.name, 'nl'))
+    .slice(0, SUGGEST_MAX)
+    .map((x) => x.p);
+}
+
+function updateSuggest(input) {
+  const box = document.getElementById(input.dataset.suggest);
+  if (!box) return;
+  const isAdd = input.id === 'add-input';
+  const list = isAdd ? activeList() : null;
+  const ownerUid = isAdd ? list?.ownerUid || SHARED : input.dataset.suggestOwner || SHARED;
+  const { query } = splitForSuggest(input.value);
+  const found = productSuggestions(query, ownerUid);
+  // Precies het getypte product en verder niks: geen lijstje nodig.
+  if (!found.length || (found.length === 1 && found[0].name.toLocaleLowerCase('nl') === query.toLocaleLowerCase('nl'))) {
+    box.hidden = true;
+    box.innerHTML = '';
+    return;
+  }
+  const onList = new Set(isAdd && list ? liveItems().filter((i) => i.listId === list.id && !i.checked).map((i) => i.key) : []);
+  box.innerHTML = found
+    .map((p) => {
+      const where = storeName(p.preferredStoreId);
+      const already = onList.has(p.key || productKey(p.name));
+      return `<button type="button" class="suggest-chip${already ? ' is-on-list' : ''}" role="option" data-suggest-pick="${esc(p.name)}">
+        <span>${esc(p.name)}</span>${
+          already ? '<span class="suggest-meta">staat al op de lijst</span>' : where ? `<span class="suggest-meta">${esc(where)}</span>` : ''
+        }
+      </button>`;
+    })
+    .join('');
+  box.hidden = false;
+}
+
+function hideSuggest(input) {
+  const box = input && document.getElementById(input.dataset.suggest);
+  if (box) {
+    box.hidden = true;
+    box.innerHTML = '';
+  }
+}
+
+// Tikken op een suggestie vult alleen het veld (hoeveelheid blijft staan);
+// toevoegen doe je zelf met Enter of +.
+document.addEventListener('pointerdown', (e) => {
+  if (e.target.closest?.('[data-suggest-pick]')) e.preventDefault(); // toetsenbord open houden
+});
+document.addEventListener('click', (e) => {
+  const chip = e.target.closest?.('[data-suggest-pick]');
+  if (!chip) return;
+  e.stopPropagation();
+  const box = chip.closest('.suggest-strip');
+  const input = document.querySelector(`[data-suggest="${box.id}"]`);
+  if (!input) return;
+  const { before, after } = splitForSuggest(input.value);
+  input.value = `${before}${chip.dataset.suggestPick}${after}`;
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  hideSuggest(input);
+  input.focus();
+  const end = input.value.length;
+  try {
+    input.setSelectionRange(end, end);
+  } catch {}
+}, true);
+document.addEventListener('focusout', (e) => {
+  if (e.target?.dataset?.suggest) setTimeout(() => document.activeElement !== e.target && hideSuggest(e.target), 150);
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && e.target?.dataset?.suggest) hideSuggest(e.target);
+});
 
 // ---------- acties ----------
 
@@ -4374,6 +4477,7 @@ document.addEventListener('change', async (e) => {
 });
 
 document.addEventListener('input', (e) => {
+  if (e.target?.dataset?.suggest) updateSuggest(e.target);
   const wf = e.target.dataset?.wipe;
   if (wf && state.wipe && wf !== 'scope' && wf !== 'ok') {
     state.wipe[wf] = e.target.value;
@@ -4454,6 +4558,7 @@ document.addEventListener('submit', async (e) => {
     const text = input.value;
     if (!text.trim()) return;
     input.value = '';
+    hideSuggest(input);
     const ok = await quickAdd(text);
     if (!ok) input.value = text;
     if (!state.sheet) input.focus();

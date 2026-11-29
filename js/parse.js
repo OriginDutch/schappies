@@ -58,6 +58,36 @@ export function parseQuickAdd(raw) {
   return { qty, unit: null, name: capitalize(name) };
 }
 
+// Voor suggesties tijdens het typen: hoeveelheid vooraan of achteraan apart
+// houden, zodat "2 mel" zoekt op "mel" en "2 " blijft staan.
+// → { before, query, after }
+export function splitForSuggest(raw) {
+  const text = String(raw || '').replace(/^\s+/, '');
+  let before = '';
+  let rest = text;
+  const lead = rest.match(/^(\d+(?:[.,]\d+)?)(\s*)([a-zA-Z]+)?(\s+)/);
+  if (lead) {
+    const word = (lead[3] || '').toLowerCase();
+    if (!word || UNIT_ALIASES[word]) {
+      before = lead[0];
+      rest = rest.slice(lead[0].length);
+    } else {
+      // "2 melk ...": het woord na het getal is geen eenheid maar de naam.
+      before = lead[1] + lead[2];
+      rest = rest.slice(before.length);
+    }
+  }
+  let after = '';
+  if (!before) {
+    const tail = rest.match(/^(.+?)(\s+\d+(?:[.,]\d+)?\s*([a-zA-Z]*))$/);
+    if (tail && (!tail[3] || UNIT_ALIASES[tail[3].toLowerCase()])) {
+      rest = tail[1];
+      after = tail[2];
+    }
+  }
+  return { before, query: rest.trim(), after };
+}
+
 // Sleutel voor het productgeheugen: hoofdletterongevoelig, spaties genormaliseerd.
 export function productKey(name) {
   return String(name || '')

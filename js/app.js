@@ -808,7 +808,22 @@ function viewLijst() {
           <input id="first-store" class="input" name="name" placeholder="Bijv. Lidl" maxlength="40" required autocapitalize="sentences">
           <button class="btn btn-primary" type="submit">Toevoegen</button>
         </div>
-      </form>`;
+      </form>
+      ${
+        state.inactiveStores.length
+          ? `<section class="card">
+              <h2 class="card-title">Of zet een inactieve winkel terug</h2>
+              ${state.inactiveStores
+                .map(
+                  (st) => `<div class="store-row">
+                    <div class="store-row-name"><span>${esc(st.name)}</span><span class="store-row-meta">${esc(layoutSummary(st))}</span></div>
+                    <button class="btn btn-ghost btn-sm" data-action="store-reactivate" data-id="${st.id}">Weer actief</button>
+                  </div>`,
+                )
+                .join('')}
+            </section>`
+          : ''
+      }`;
   }
 
   const items = listItems(list);
@@ -2175,6 +2190,8 @@ function renderSheet() {
           ? sheetConfirmRemove(s)
           : s.mode === 'confirm-store-delete'
             ? sheetConfirmStoreDelete(s)
+            : s.mode === 'reactivate-ask'
+              ? sheetReactivateAsk(s)
           : s.mode === 'finish'
             ? sheetFinish(s)
             : s.mode === 'trip-item' || s.mode === 'trip-add'
@@ -2403,6 +2420,17 @@ function sheetTripItem(s) {
             : `<button class="btn btn-ghost btn-block btn-danger" type="button" data-action="trip-remove-ask">Uit deze ronde halen</button>`
       }
     </form>`;
+}
+
+function sheetReactivateAsk(s) {
+  const store = state.allStores.find((x) => x.id === s.storeId);
+  return `
+    <div class="sheet-body">
+      <h2 class="sheet-title">${esc(store?.name || s.name)} staat bij Inactieve winkels</h2>
+      <p class="muted">Weer actief zetten? Dan krijg je de keten, secties en looproute terug.</p>
+      <button class="btn btn-primary btn-block" data-action="reactivate-yes">Ja, weer actief</button>
+      <button class="btn btn-ghost btn-block" data-action="reactivate-new">Nee, nieuwe winkel maken</button>
+    </div>`;
 }
 
 function sheetConfirmStoreDelete(s) {
@@ -3062,9 +3090,23 @@ async function doFinish(listId, storeId, choices) {
   toast(`Ronde ${store.name} afgerond${parts.length ? ` · ${parts.join(', ')}` : ''}`, res.actionId);
 }
 
-async function createStore(name, chainId = null) {
+async function reactivateStore(id) {
+  const store = state.allStores.find((x) => x.id === id);
+  if (!store) return;
+  const order = Math.max(-1, ...state.stores.map((x) => x.order ?? 0)) + 1;
+  const actionId = await run(() => updateStore(state.hid, state.user, store, { inactive: false, order }, `${store.name} weer actief`));
+  if (actionId) toast(`${store.name} weer actief`, actionId);
+}
+
+async function createStore(name, chainId = null, { force = false } = {}) {
   const clean = capitalize(name).slice(0, 40);
   if (!clean) return null;
+  // Zelfde naam als een inactieve winkel: eerst vragen of je die terug wilt.
+  const asleep = state.inactiveStores.find((s) => s.name.toLocaleLowerCase('nl') === clean.toLocaleLowerCase('nl'));
+  if (asleep && !force && !state.stores.some((s) => s.id === asleep.id)) {
+    openSheet({ mode: 'reactivate-ask', title: 'Inactieve winkel', storeId: asleep.id, name: clean, chainId });
+    return null;
+  }
   if (state.stores.some((s) => s.name.toLocaleLowerCase('nl') === clean.toLocaleLowerCase('nl'))) {
     toast(`${clean} bestaat al`);
     return state.stores.find((s) => s.name.toLocaleLowerCase('nl') === clean.toLocaleLowerCase('nl')).id;
@@ -4059,12 +4101,17 @@ document.addEventListener('click', async (e) => {
       state.renamingStoreId = null;
       render();
       break;
+    case 'reactivate-yes':
+    case 'reactivate-new': {
+      const sh = state.sheet;
+      closeSheet();
+      if (!sh) break;
+      if (el.dataset.action === 'reactivate-new') await createStore(sh.name, sh.chainId, { force: true });
+      else await reactivateStore(sh.storeId);
+      break;
+    }
     case 'store-reactivate': {
-      const store = state.allStores.find((x) => x.id === id);
-      if (!store) break;
-      const order = Math.max(-1, ...state.stores.map((x) => x.order ?? 0)) + 1;
-      const actionId = await run(() => updateStore(state.hid, state.user, store, { inactive: false, order }, `${store.name} weer actief`));
-      if (actionId) toast(`${store.name} weer actief`, actionId);
+      await reactivateStore(id);
       break;
     }
     case 'store-delete-inactive':

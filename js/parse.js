@@ -88,6 +88,44 @@ export function splitForSuggest(raw) {
   return { before, query: rest.trim(), after };
 }
 
+// Hoeveelheid erbij voor een item dat al op de lijst staat.
+// - zelfde telbare eenheid (st, pak, …): optellen (4 st + 3 st = 7 st)
+// - gewicht/volume (g, kg, ml, l) of andere eenheid: extra regel (1000 g + 250 g)
+// - niks opgegeven: één erbij (telbaar +1, bij gewicht nog een pak van hetzelfde)
+// - item had nog geen hoeveelheid: wordt de nieuwe
+// add: { qty, unit, parts } → geeft { qty, unit, parts }
+const MEASURED = new Set(['g', 'kg', 'ml', 'l']);
+export function mergeQty(item, add) {
+  const cur =
+    Array.isArray(item?.parts) && item.parts.length > 1
+      ? item.parts.map((p) => ({ qty: p.qty ?? null, unit: p.unit || 'st' }))
+      : item?.qty != null && item.qty !== ''
+        ? [{ qty: Number(item.qty), unit: item.unit || 'st' }]
+        : [];
+  let extra =
+    Array.isArray(add?.parts) && add.parts.length > 1
+      ? add.parts.map((p) => ({ qty: p.qty ?? null, unit: p.unit || 'st' }))
+      : add?.qty != null && add.qty !== ''
+        ? [{ qty: Number(add.qty), unit: add.unit || cur[0]?.unit || item?.unit || 'st' }]
+        : [];
+  if (!extra.length) {
+    const last = cur[cur.length - 1];
+    if (!last) extra = [{ qty: 2, unit: item?.unit || 'st' }];
+    else extra = MEASURED.has(last.unit) ? [{ ...last }] : [{ qty: 1, unit: last.unit }];
+    if (!cur.length) return { qty: 2, unit: extra[0].unit, parts: null };
+  }
+  if (!cur.length) {
+    return extra.length > 1 ? { qty: extra[0].qty, unit: extra[0].unit, parts: extra } : { qty: extra[0].qty, unit: extra[0].unit, parts: null };
+  }
+  const out = cur.map((p) => ({ ...p }));
+  for (const e of extra) {
+    const same = !MEASURED.has(e.unit) ? out.find((p) => p.unit === e.unit && p.qty != null) : null;
+    if (same) same.qty = Math.round((Number(same.qty) + Number(e.qty)) * 1000) / 1000;
+    else out.push({ ...e });
+  }
+  return out.length > 1 ? { qty: out[0].qty, unit: out[0].unit, parts: out } : { qty: out[0].qty, unit: out[0].unit, parts: null };
+}
+
 // Sleutel voor het productgeheugen: hoofdletterongevoelig, spaties genormaliseerd.
 export function productKey(name) {
   return String(name || '')

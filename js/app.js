@@ -71,6 +71,7 @@ import {
   parseLayoutText,
   nameSimilarity,
   splitForSuggest,
+  mergeQty,
 } from './parse.js';
 import { initTheme, getThemePref, setThemePref } from './theme.js';
 
@@ -2776,6 +2777,20 @@ async function toggleItem(item) {
   if (actionId) toast(`${item.name} ${item.checked ? 'teruggezet' : 'afgevinkt'}`, actionId);
 }
 
+// ---------- dubbel toevoegen = optellen ----------
+
+// Hoeveelheid optellen bij een item dat al open op de lijst staat (undo kan).
+async function addToExisting(dup, add) {
+  const next = mergeQty(dup, add);
+  const changes = { qty: next.qty ?? null, unit: next.unit || 'st', parts: next.parts || null };
+  const actionId = await run(() => updateItem(state.hid, state.user, dup, changes, null, { productOwnerUid: null }));
+  if (actionId) {
+    const where = storeById(dup.storeId)?.name || 'de lijst';
+    toast(`${dup.name} bij ${where}: nu ${formatItemQty(changes) || 'meer'}`, actionId);
+  }
+  return !!actionId;
+}
+
 // ---------- suggesties tijdens het typen ----------
 
 const SUGGEST_MAX = 5;
@@ -2918,7 +2933,7 @@ async function tripAgain(t, line, { skipSuggest = false, storeId: forceStore = n
   const pid = known && known.ownerUid === list.ownerUid ? known.id : pidFor(list.ownerUid, key);
   const p = known;
   const dup = liveItems().find((i) => i.listId === list.id && !i.checked && i.key === key);
-  if (dup) return toast(`${dup.name} staat al op de lijst bij ${storeById(dup.storeId)?.name || 'een winkel'}`);
+  if (dup) return addToExisting(dup, { qty: line.qty ?? null, unit: line.unit, parts: line.parts });
   if (p && !skipSuggest && suggestionFor(p)) {
     if (openSuggestion(p.id, (sid) => tripAgain(t, line, { skipSuggest: true, storeId: sid }))) return;
   }
@@ -3003,6 +3018,7 @@ async function removeFromTrip(mode) {
   const tripOps = [{ tripId: t.id, op: 'remove', lineId: line.lineId, toTrash: mode === 'gone', effects: [] }];
   const effects = [];
   const creates = [];
+  const changes = [];
   const p = line.productId ? state.products.get(line.productId) : null;
   if (p?.name && (!line.added || COUNT_ADDED_TO_TRIP)) {
     const e = countEffect(p, t.storeId, -1);
@@ -3015,7 +3031,17 @@ async function removeFromTrip(mode) {
     const dup = list && liveItems().find((i) => i.listId === list.id && !i.checked && i.key === key);
     const store = backStoreFor(t, line);
     if (!list) note = ' (lijst bestaat niet meer)';
-    else if (dup) note = ' (stond al op de lijst)';
+    else if (dup) {
+      // Stond er al: hoeveelheid optellen, als deel van dezelfde actie (één undo).
+      const next = mergeQty(dup, { qty: line.qty ?? null, unit: line.unit, parts: line.parts });
+      changes.push({
+        col: 'items',
+        id: dup.id,
+        before: { qty: dup.qty ?? null, unit: dup.unit || 'st', parts: dup.parts || null },
+        after: { qty: next.qty ?? null, unit: next.unit || 'st', parts: next.parts || null },
+      });
+      note = ` (opgeteld bij ${storeById(dup.storeId)?.name || 'de lijst'}: nu ${formatItemQty(next)})`;
+    }
     else if (store) {
       const live = liveProduct(line.productId);
       creates.push({
@@ -3033,7 +3059,7 @@ async function removeFromTrip(mode) {
     }
   }
   const label = `${line.name} uit ronde ${t.storeName} gehaald${note}`;
-  const res = await run(() => commitCompound(state.hid, state.user, { label, ownerUid: t.ownerUid, creates, effects, tripOps }));
+  const res = await run(() => commitCompound(state.hid, state.user, { label, ownerUid: t.ownerUid, creates, changes, effects, tripOps }));
   if (res?.actionId) toast(label, res.actionId);
 }
 
@@ -3302,8 +3328,9 @@ async function quickAdd(text, { skipSuggest = false, listId = null, storeId: for
 
   const dup = liveItems().find((i) => i.listId === list.id && !i.checked && i.key === key);
   if (dup) {
-    toast(`${dup.name} staat al op de lijst bij ${storeById(dup.storeId)?.name || 'een winkel'}`);
-    return true;
+    // Staat er al: hoeveelheid erbij optellen (blijft bij de winkel waar het staat).
+    const u = unit || productFor(list, key)?.defaultUnit || null;
+    return addToExisting(dup, { qty, unit: u });
   }
 
   const known = productFor(list, key);

@@ -2714,6 +2714,10 @@ document.addEventListener(
       if (Math.abs(dx) < 12) return;
       swipe.active = true;
       swipe.row.classList.add('is-swiping');
+      // Vinger 'vastpakken': ook als je ver naar de rand gaat blijven de events bij ons.
+      try {
+        swipe.row.setPointerCapture(swipe.pid);
+      } catch {}
     }
     swipe.dx = dx;
     swipe.row.style.transform = `translateX(${Math.max(-120, Math.min(120, dx))}px)`;
@@ -2731,6 +2735,9 @@ function resetSwipeRow(row) {
 function endSwipe(e) {
   if (!swipe || e.pointerId !== swipe.pid) return;
   const { row, id, dx, active } = swipe;
+  try {
+    row.releasePointerCapture(e.pointerId);
+  } catch {}
   swipe = null;
   resetSwipeRow(row);
   if (!active) return;
@@ -2742,10 +2749,21 @@ function endSwipe(e) {
   else if (dx > SWIPE_MIN) toggleItem(item);
 }
 document.addEventListener('pointerup', endSwipe);
+// Breekt de telefoon het gebaar af (bijv. bij een lange, langzame veeg) terwijl
+// je al voorbij het punt was: dan telt het gewoon als swipe.
 document.addEventListener('pointercancel', (e) => {
   if (!swipe || e.pointerId !== swipe.pid) return;
+  if (swipe.active && Math.abs(swipe.dx) > SWIPE_MIN) {
+    endSwipe(e);
+    return;
+  }
   resetSwipeRow(swipe.row);
   swipe = null;
+});
+
+// Lang vasthouden op een item mag geen tekstselectie of menu starten tijdens het swipen.
+document.addEventListener('contextmenu', (e) => {
+  if (swipe?.active || e.target.closest?.('.item[data-swipe]')) e.preventDefault();
 });
 
 async function toggleItem(item) {

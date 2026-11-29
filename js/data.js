@@ -559,6 +559,47 @@ export async function setSectionOrder(hid, user, orderedIds) {
   await batch.commit();
 }
 
+// ---------- indeling importeren ----------
+
+// plan uit importlayout.js: nieuwe ketensecties, gewijzigde "valt onder", de nieuwe
+// looproute en wat er uit staat. Alles in één batch en één logregel (één undo).
+export async function importLayout(hid, user, store, plan, { label, firstOrder }) {
+  const batch = writeBatch(db);
+  const changes = [];
+  const idOf = {};
+  plan.newSections.forEach((s, i) => {
+    const sRef = doc(col(hid, 'sections'));
+    idOf[s.tmp] = sRef.id;
+    batch.set(sRef, {
+      schemaVersion: SCHEMA_VERSION,
+      name: s.name,
+      custom: true,
+      storeId: null,
+      chainId: store.chainId || null,
+      parentKey: s.parentKey || 'overig',
+      order: firstOrder + i,
+      deleted: false,
+      createdAt: serverTimestamp(),
+      createdBy: user.uid,
+      updatedAt: serverTimestamp(),
+      updatedBy: user.uid,
+    });
+    changes.push({ col: 'sections', id: sRef.id, before: { deleted: true }, after: { deleted: false } });
+  });
+  for (const u of plan.parentUpdates) {
+    batch.update(ref(hid, 'sections', u.id), { parentKey: u.after, updatedAt: serverTimestamp(), updatedBy: user.uid });
+    changes.push({ col: 'sections', id: u.id, before: { parentKey: u.before }, after: { parentKey: u.after } });
+  }
+  const layout = plan.layout.map((g) => ({ id: g.id, name: g.name, sectionIds: g.refs.map((r) => r.id || idOf[r.tmp]) }));
+  const before = { layout: store.layout || [], disabledSectionIds: store.disabledSectionIds || [] };
+  const after = { layout, disabledSectionIds: plan.disabledSectionIds };
+  batch.update(ref(hid, 'stores', store.id), { ...after, updatedAt: serverTimestamp(), updatedBy: user.uid });
+  changes.push({ col: 'stores', id: store.id, before, after });
+  const actionId = logAction(batch, hid, user, { type: 'compound', label, ownerUid: SHARED, changes });
+  await batch.commit();
+  return actionId;
+}
+
 // ---------- undo ----------
 
 export const UNDOABLE = new Set([

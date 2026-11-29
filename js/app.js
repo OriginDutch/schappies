@@ -34,8 +34,10 @@ import {
   setSectionOrder,
   watchChains,
   migrateToChains,
+  importLayout,
   DEFAULT_SECTIONS,
 } from './data.js';
+import { parseLayoutText, analyzeImport, buildPlan } from './importlayout.js';
 import { UNITS, parseQuickAdd, productKey, guessSectionKey, guessParentKey, formatQty, capitalize } from './parse.js';
 import { initTheme, getThemePref, setThemePref } from './theme.js';
 
@@ -694,6 +696,7 @@ function viewLayout(store) {
 
     <h2 class="section-heading">Looproute</h2>
     <p class="muted">Zet de blokken in de volgorde waarin je door de winkel loopt. Een blok kan een gangpad zijn, maar ook "Koeling" of "Bij de kassa".</p>
+    <button class="btn btn-ghost btn-block" data-action="import-open">Indeling importeren</button>
 
     ${layout
       .map(
@@ -1029,7 +1032,14 @@ function renderSheet() {
     root.innerHTML = '';
     return;
   }
-  const body = s.mode === 'stores' ? sheetStores() : s.mode === 'confirm-disable' ? sheetConfirmDisable(s) : sheetItem(s);
+  const body =
+    s.mode === 'stores'
+      ? sheetStores()
+      : s.mode === 'confirm-disable'
+        ? sheetConfirmDisable(s)
+        : s.mode === 'import'
+          ? sheetImport(s)
+          : sheetItem(s);
   root.innerHTML = `
     <div class="sheet-overlay" data-action="sheet-close"></div>
     <div class="sheet" role="dialog" aria-modal="true" aria-label="${esc(s.title || '')}">
@@ -1164,6 +1174,191 @@ function sheetStores() {
         <button class="btn btn-primary" type="submit">Toevoegen</button>
       </form>
     </div>`;
+}
+
+// ---------- indeling importeren ----------
+
+const IMPORT_EXAMPLE = `Fruit > Groente & fruit
+Koeling: Koeling > Kaas & vleeswaren, Koeling (zuivel) > Zuivel & eieren
+0: Kruiden > Kruiden & sauzen, Olijfolie en azijn > Kruiden & sauzen`;
+
+// Wat de import moet weten over de huidige stand van deze winkel.
+function importCtx(store) {
+  const chainSecs = state.sections.filter((s) => isChainSection(s) && s.chainId === store.chainId);
+  const general = state.sections.filter((s) => !s.chainId && !s.storeId);
+  return {
+    standards: state.sections.filter(isStandard).map((s) => ({ id: s.id, key: s.key, name: s.name })),
+    // Eerst de ketensecties: bij een dubbele naam wint die van deze keten.
+    candidates: [...chainSecs, ...general].map((s) => ({ id: s.id, name: s.name, custom: !!s.custom, key: s.key, parentKey: s.parentKey, chainId: s.chainId || null })),
+    chainSections: chainSecs.map((s) => ({ id: s.id, parentKey: s.parentKey || 'overig' })),
+    disabledIds: store.disabledSectionIds || [],
+    layout: storeLayout(store),
+    sectionName: (id) => sectionById(id)?.name || '?',
+    newId: newGroupId,
+  };
+}
+
+function importAnalyze(store, text) {
+  return analyzeImport(parseLayoutText(text), importCtx(store));
+}
+
+// Vingerafdruk van de conflicten: als die verandert, horen de keuzes niet meer bij dezelfde secties.
+const conflictSig = (a) =>
+  a.blocks
+    .flatMap((b) => b.sections)
+    .filter((x) => x.kind === 'conflict')
+    .map((x) => `${x.id}:${x.currentParentKey}>${x.parentKey}`)
+    .join('|');
+
+function importPlan(store, s) {
+  return buildPlan(s.analysis, s.choices, s.importMode, importCtx(store));
+}
+
+const parentNameOf = (key) => sectionByKey(key)?.name || 'Overig';
+const IMPORT_TAG = { new: 'nieuw', standard: 'standaard', existing: 'bestaat', conflict: 'conflict' };
+const lineMsg = (m) => `${m.line ? `<span class="mono">r${m.line}</span> ` : ''}${esc(m.msg)}`;
+
+function sheetImport(s) {
+  const store = storeById(s.storeId);
+  if (!store) return `<div class="sheet-body"><p class="muted">Winkel niet gevonden.</p></div>`;
+
+  if (s.step !== 'preview') {
+    return `
+      <div class="sheet-body">
+        <h2 class="sheet-title">Indeling importeren</h2>
+        <p class="muted small">Eén blok per regel. <span class="mono">:</span> scheidt blok en secties, <span class="mono">,</span> scheidt secties, <span class="mono">&gt;</span> = valt onder (naam van een standaardsectie). Zonder <span class="mono">:</span> wordt het een blok met één sectie van dezelfde naam.</p>
+        <pre class="import-example mono">${esc(IMPORT_EXAMPLE)}</pre>
+        <label class="sr-only" for="import-text">Indeling van ${esc(store.name)}</label>
+        <textarea id="import-text" class="input import-text mono" data-field="importText" rows="10" spellcheck="false" autocapitalize="off" data-autofocus>${esc(s.importText || '')}</textarea>
+        <button class="btn btn-primary btn-block" data-action="import-check">Controleren</button>
+        <button class="btn btn-ghost btn-block" data-action="sheet-close">Annuleren</button>
+      </div>`;
+  }
+
+  const a = s.analysis;
+  const plan = importPlan(store, s);
+  const hasLayout = storeLayout(store).length > 0;
+  const sections = a.blocks.flatMap((b) => b.sections);
+  const count = (k) => sections.filter((x) => x.kind === k).length;
+  const conflicts = sections.filter((x) => x.kind === 'conflict');
+
+  return `
+    <div class="sheet-body">
+      <h2 class="sheet-title">Voorbeeld voor ${esc(store.name)}</h2>
+      <p class="muted small">${a.blocks.length} ${a.blocks.length === 1 ? 'blok' : 'blokken'} · ${count('new')} ${count('new') === 1 ? 'nieuwe sectie' : 'nieuwe secties'} · ${count('existing') + count('standard')} hergebruikt${conflicts.length ? ` · ${conflicts.length} conflict${conflicts.length === 1 ? '' : 'en'}` : ''}</p>
+
+      ${
+        a.errors.length
+          ? `<div class="import-msgs is-error"><strong>Eerst fixen in de tekst</strong><ul>${a.errors.map((m) => `<li>${lineMsg(m)}</li>`).join('')}</ul></div>`
+          : ''
+      }
+      ${
+        a.warnings.length
+          ? `<div class="import-msgs is-warn"><strong>Let op</strong><ul>${a.warnings.map((m) => `<li>${lineMsg(m)}</li>`).join('')}</ul></div>`
+          : ''
+      }
+
+      ${conflicts
+        .map((c) => {
+          const ch = s.choices[c.conflict] || {};
+          return `
+          <div class="card import-conflict">
+            <p class="small"><strong>${esc(c.name)}</strong> valt nu onder <strong>${esc(c.currentParentName)}</strong>, in je tekst onder <strong>${esc(c.newParentName)}</strong>.</p>
+            <label class="sr-only" for="ic-${c.conflict}">Wat moet er met ${esc(c.name)} gebeuren?</label>
+            <select id="ic-${c.conflict}" class="input" data-import-choice="${c.conflict}">
+              <option value=""${!ch.mode ? ' selected' : ''}>Kies…</option>
+              <option value="keep"${ch.mode === 'keep' ? ' selected' : ''}>Laten staan (${esc(c.currentParentName)})</option>
+              <option value="overwrite"${ch.mode === 'overwrite' ? ' selected' : ''}>Overschrijven (${esc(c.newParentName)})${c.general ? ', geldt voor alle winkels' : ''}</option>
+              <option value="new"${ch.mode === 'new' ? ' selected' : ''}>Nieuwe sectie met eigen naam</option>
+            </select>
+            ${
+              ch.mode === 'new'
+                ? `<label class="sr-only" for="in-${c.conflict}">Naam nieuwe sectie</label>
+                   <input id="in-${c.conflict}" class="input" data-import-newname="${c.conflict}" value="${esc(ch.newName || '')}" placeholder="bijv. ${esc(c.name)} 2" maxlength="40">`
+                : ''
+            }
+          </div>`;
+        })
+        .join('')}
+
+      ${
+        hasLayout
+          ? `<fieldset class="import-mode">
+              <legend class="card-title">${esc(store.name)} heeft al een indeling</legend>
+              <label class="import-radio"><input type="radio" name="import-mode" value="replace" data-import-mode${s.importMode === 'replace' ? ' checked' : ''}> Vervangen</label>
+              <label class="import-radio"><input type="radio" name="import-mode" value="merge" data-import-mode${s.importMode === 'merge' ? ' checked' : ''}> Samenvoegen (zelfde bloknaam = aanvullen, rest achteraan)</label>
+            </fieldset>`
+          : ''
+      }
+
+      ${
+        plan.notes.length && s.importMode === 'merge'
+          ? `<div class="import-msgs is-warn"><strong>Verhuist</strong><ul>${plan.notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul></div>`
+          : ''
+      }
+
+      <div class="import-blocks">
+        ${a.blocks
+          .map(
+            (b, i) => `
+          <div class="import-block">
+            <div class="import-block-head"><span class="layout-num mono">${i + 1}</span><strong>${esc(b.name)}</strong></div>
+            <div class="layout-secs">
+              ${b.sections
+                .map(
+                  (x) => `<span class="sec-chip import-chip is-${x.kind}">${esc(x.name)}
+                    <span class="import-tag">${IMPORT_TAG[x.kind]}${x.kind === 'new' ? ` · ${esc(parentNameOf(x.parentKey))}` : ''}</span></span>`,
+                )
+                .join('')}
+            </div>
+          </div>`,
+          )
+          .join('')}
+      </div>
+
+      ${
+        !a.errors.length && plan.errors.length
+          ? `<div class="import-msgs is-error"><strong>Nog te doen</strong><ul>${plan.errors.map((m) => `<li>${lineMsg(m)}</li>`).join('')}</ul></div>`
+          : ''
+      }
+
+      <button class="btn btn-primary btn-block" data-action="import-go"${a.errors.length || plan.errors.length ? ' disabled' : ''}>Importeren</button>
+      <button class="btn btn-ghost btn-block" data-action="import-back">Terug naar tekst</button>
+    </div>`;
+}
+
+async function runImport() {
+  const s = state.sheet;
+  const store = storeById(s?.storeId);
+  if (!store) return;
+  // Opnieuw controleren tegen de actuele stand: er kan intussen iets veranderd zijn.
+  const fresh = importAnalyze(store, s.importText);
+  const hasLayout = storeLayout(store).length > 0;
+  if (conflictSig(fresh) !== conflictSig(s.analysis) || fresh.errors.length || hasLayout !== s.hadLayout) {
+    s.analysis = fresh;
+    s.choices = {};
+    s.hadLayout = hasLayout;
+    s.importMode = hasLayout ? null : 'replace';
+    renderSheet();
+    toast('Er is intussen iets veranderd. Check het voorbeeld opnieuw.');
+    return;
+  }
+  s.analysis = fresh;
+  const plan = importPlan(store, s);
+  if (plan.errors.length) {
+    renderSheet();
+    return;
+  }
+  const label = `Indeling ${store.name} geïmporteerd`;
+  const actionId = await run(() =>
+    importLayout(state.hid, state.user, store, plan, { label, firstOrder: nextSectionOrder() }),
+  );
+  if (!actionId) {
+    renderSheet();
+    return;
+  }
+  closeSheet();
+  toast(`${label} (${plan.newSections.length} nieuwe secties)`, actionId);
 }
 
 // ---------- acties ----------
@@ -1762,6 +1957,39 @@ document.addEventListener('click', async (e) => {
       render();
       window.scrollTo(0, 0);
       break;
+    case 'import-open': {
+      const store = storeById(state.layoutStoreId);
+      if (store) openSheet({ mode: 'import', title: 'Indeling importeren', step: 'text', storeId: store.id, importText: '' });
+      break;
+    }
+    case 'import-check': {
+      const s = state.sheet;
+      const store = storeById(s?.storeId);
+      if (!store) break;
+      s.importText = document.getElementById('import-text')?.value ?? s.importText ?? '';
+      if (!s.importText.trim()) {
+        toast('Plak eerst een indeling.');
+        break;
+      }
+      s.analysis = importAnalyze(store, s.importText);
+      s.choices = {};
+      s.hadLayout = storeLayout(store).length > 0;
+      s.importMode = s.hadLayout ? null : 'replace';
+      s.step = 'preview';
+      renderSheet();
+      document.querySelector('#sheet-root .sheet')?.scrollTo(0, 0);
+      break;
+    }
+    case 'import-back':
+      if (state.sheet) {
+        state.sheet.step = 'text';
+        renderSheet();
+      }
+      break;
+    case 'import-go':
+      el.disabled = true;
+      await runImport();
+      break;
     case 'layout-back':
       state.layoutStoreId = null;
       state.layoutNewSection = null;
@@ -1833,6 +2061,29 @@ document.addEventListener('click', async (e) => {
 
 document.addEventListener('change', async (e) => {
   const t = e.target;
+
+  // Indeling importeren: keuzes in het voorbeeld.
+  if (state.sheet?.mode === 'import') {
+    const s = state.sheet;
+    if (t.dataset.importChoice !== undefined) {
+      const i = t.dataset.importChoice;
+      s.choices[i] = { ...(s.choices[i] || {}), mode: t.value || undefined };
+      renderSheet();
+      if (t.value === 'new') document.getElementById(`in-${i}`)?.focus();
+      return;
+    }
+    if (t.dataset.importNewname !== undefined) {
+      const i = t.dataset.importNewname;
+      s.choices[i] = { ...(s.choices[i] || {}), newName: t.value };
+      renderSheet();
+      return;
+    }
+    if (t.dataset.importMode !== undefined) {
+      s.importMode = t.value;
+      renderSheet();
+      return;
+    }
+  }
 
   // Item-sheet: sectie kiezen of een nieuwe maken.
   if (state.sheet && t.dataset.field === 'sectionId') {
@@ -1970,11 +2221,20 @@ document.addEventListener('input', (e) => {
   const field = e.target.dataset?.field;
   if (field === 'sectionId' || field === 'newSectionOnlyStore') return;
   if (field && state.sheet) state.sheet[field] = e.target.value;
+  // Naam voor een nieuwe sectie bij een importconflict: bijhouden zonder te hertekenen (focus blijft).
+  const nn = e.target.dataset?.importNewname;
+  if (nn !== undefined && state.sheet?.mode === 'import') {
+    state.sheet.choices[nn] = { ...(state.sheet.choices[nn] || {}), newName: e.target.value };
+    const store = storeById(state.sheet.storeId);
+    const btn = document.querySelector('[data-action="import-go"]');
+    if (store && btn) btn.disabled = state.sheet.analysis.errors.length > 0 || importPlan(store, state.sheet).errors.length > 0;
+  }
 });
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && state.sheet) closeSheet();
   if (e.key === 'Enter' && (e.target.dataset?.layoutName || e.target.dataset?.sectionName || e.target.dataset?.chainName)) e.target.blur();
+  if (e.key === 'Enter' && e.target.dataset?.importNewname !== undefined) e.target.blur();
   // Enter in een mini-formulier binnen het sheet: niet het hele item opslaan.
   if (e.key === 'Enter' && e.target.dataset?.field === 'newSectionName') {
     e.preventDefault();

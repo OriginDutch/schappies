@@ -1364,3 +1364,121 @@ details.card[open] > summary::after {
     width: 360px;
   }
 }
+
+/* ---------- indeling importeren ---------- */
+
+.import-example {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.import-text {
+  height: auto;
+  min-height: 220px;
+  padding: 12px 14px;
+  font-size: 14px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.import-msgs {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  font-size: 14px;
+}
+
+.import-msgs ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+
+.import-msgs li + li {
+  margin-top: 4px;
+}
+
+.import-msgs.is-error {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.import-msgs.is-warn {
+  background: var(--surface-2);
+}
+
+.import-conflict {
+  gap: 8px;
+  padding: 12px;
+}
+
+.import-conflict p {
+  margin: 0;
+}
+
+.import-mode {
+  margin: 0;
+  padding: 0;
+  border: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.import-mode legend {
+  margin-bottom: 8px;
+}
+
+.import-radio {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  font-size: 15px;
+}
+
+.import-radio input {
+  width: 20px;
+  height: 20px;
+  accent-color: var(--accent);
+}
+
+.import-blocks {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.import-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.import-block-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.import-chip {
+  padding: 0 12px;
+  gap: 6px;
+}
+
+.import-tag {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.import-chip.is-new {
+  border: 1px solid var(--accent);
+}
+
+.import-chip.is-conflict {
+  border: 1px solid var(--danger);
+}

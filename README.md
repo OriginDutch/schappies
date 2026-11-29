@@ -33,6 +33,7 @@ Doe dit na elke wijziging aan `firestore.rules`. Zonder deploy staan de rules in
 - `js/version.js`: het versienummer (één plek)
 - `js/firebase.js`: Firebase-config en init
 - `js/data.js`: alle Firestore-toegang
+- `js/importlayout.js`: indeling importeren (tekst ontleden, koppelen, plan maken; puur, zonder Firestore)
 - `js/theme.js`: licht/donker/systeem
 - `js/app.js`: schermen, navigatie, PWA-updates
 - `sw.js`: service worker

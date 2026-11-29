@@ -2777,16 +2777,29 @@ async function toggleItem(item) {
   if (actionId) toast(`${item.name} ${item.checked ? 'teruggezet' : 'afgevinkt'}`, actionId);
 }
 
+// Niks opgegeven bij toevoegen = 1 stuk (of 1 pak/fles/… als dat de eenheid
+// van het product is; bij gram/liter wordt het 1 stuk).
+const MEASURED_UNITS = new Set(['g', 'kg', 'ml', 'l']);
+function defaultOne(unit) {
+  return { qty: 1, unit: unit && !MEASURED_UNITS.has(unit) ? unit : 'st' };
+}
+
 // ---------- dubbel toevoegen = optellen ----------
 
 // Hoeveelheid optellen bij een item dat al open op de lijst staat (undo kan).
 async function addToExisting(dup, add) {
   const next = mergeQty(dup, add);
   const changes = { qty: next.qty ?? null, unit: next.unit || 'st', parts: next.parts || null };
+  // Gewicht zonder hoeveelheid: het vorige gewicht is herhaald, dat melden we.
+  const noQty = (add?.qty == null || add.qty === '') && !(Array.isArray(add?.parts) && add.parts.length > 1);
+  const curParts = Array.isArray(dup.parts) && dup.parts.length > 1 ? dup.parts : [{ qty: dup.qty, unit: dup.unit }];
+  const last = curParts[curParts.length - 1];
+  const repeated = noQty && last?.qty != null && MEASURED_UNITS.has(last.unit);
   const actionId = await run(() => updateItem(state.hid, state.user, dup, changes, null, { productOwnerUid: null }));
   if (actionId) {
     const where = storeById(dup.storeId)?.name || 'de lijst';
-    toast(`${dup.name} bij ${where}: nu ${formatItemQty(changes) || 'meer'}`, actionId);
+    const pre = repeated ? `Geen gewicht opgegeven, vorige gewicht (${formatItemQty(last)}) herhaald. ` : '';
+    toast(`${pre}${dup.name} bij ${where}: nu ${formatItemQty(changes) || 'meer'}`, actionId);
   }
   return !!actionId;
 }
@@ -2943,8 +2956,7 @@ async function tripAgain(t, line, { skipSuggest = false, storeId: forceStore = n
   const fields = {
     name: line.name,
     key,
-    qty: line.qty ?? null,
-    unit: line.unit || p?.defaultUnit || 'st',
+    ...(line.qty == null ? defaultOne(line.unit || p?.defaultUnit) : { qty: line.qty, unit: line.unit || p?.defaultUnit || 'st' }),
     parts: Array.isArray(line.parts) && line.parts.length > 1 ? line.parts : null,
     storeId: store.id,
     sectionId,
@@ -3347,8 +3359,7 @@ async function quickAdd(text, { skipSuggest = false, listId = null, storeId: for
     const fields = {
       name: known.name || name,
       key,
-      qty: qty ?? null,
-      unit: unit || known.defaultUnit || 'st',
+      ...(qty == null ? defaultOne(unit || known.defaultUnit) : { qty, unit: unit || known.defaultUnit || 'st' }),
       storeId,
       sectionId,
     };
@@ -3394,6 +3405,7 @@ async function saveSheetItem() {
   if (s.mode === 'item-new') {
     const pid = pidFor(list.ownerUid, s.key);
     const fields = { name: s.name, key: s.key, qty, unit, parts: multi, storeId: s.storeId, sectionId: s.sectionId };
+    if (qty == null && !multi) Object.assign(fields, defaultOne(unit));
     const store = storeById(s.storeId);
     const generalSectionId = generalSectionFor(s.sectionId, s.name);
     const extra = store?.chainId ? { sectionByChain: { [store.chainId]: s.sectionId } } : {};
